@@ -1,7 +1,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Hermes%20Agent-harness-7c3aed?style=for-the-badge&logo=python&logoColor=white" alt="Hermes Agent harness"/>
   <img src="https://img.shields.io/badge/plugins-4-22c55e?style=for-the-badge" alt="4 plugins"/>
-  <img src="https://img.shields.io/badge/skills-15-0ea5e9?style=for-the-badge" alt="15 skills"/>
+  <img src="https://img.shields.io/badge/skills-16-0ea5e9?style=for-the-badge" alt="16 skills"/>
   <img src="https://img.shields.io/badge/license-GPLv3-ef4444?style=for-the-badge" alt="GPLv3"/>
 </p>
 
@@ -38,7 +38,7 @@ Everything here was built to solve a real problem, documented so it stays mainta
 | 🔋 **NPU on demand** | `flm-lifecycle` boots the local inference server only when an NPU tool is called and kills it when the last session ends — zero idle waste |
 | 📊 **Every dollar tracked** | `budget-tracker` estimates cost with Hermes' pricing engine (cache-aware), pulls the real DeepSeek balance, and enforces a budget ceiling |
 | 🕵️ **Total session recall** | `chat-logger` records every API call, tool invocation, and response as compressed JSON-lines, queryable via CLI |
-| 🧠 **13 skills of hard-won knowledge** | From DWM MPO corruption fixes to DLSS DLL audits to mpv present-stall debugging — every fix is a documented playbook, not a memory |
+| 🧠 **14 skills of hard-won knowledge** | From DWM MPO corruption fixes to DLSS DLL audits to mpv present-stall debugging — every fix is a documented playbook, not a memory |
 | 🔒 **Privacy by construction** | No logs, session data, or runtime state is ever committed; the `.gitignore` enforces it |
 
 ## 📦 Plugins
@@ -72,7 +72,7 @@ These four compose into a coherent system:
 
 Procedural knowledge, organized the same way Hermes organizes it — one directory per skill, each with a `SKILL.md` (and references/scripts where the problem demanded them).
 
-### devops · 5
+### devops · 6
 
 | Skill | What it's for |
 |---|---|
@@ -81,6 +81,7 @@ Procedural knowledge, organized the same way Hermes organizes it — one directo
 | [context-hub-api-docs](skills/devops/context-hub-api-docs/) | Pull current API docs via Andrew Ng's Context Hub (`chub`) |
 | [hermes-plugin-development](skills/devops/hermes-plugin-development/) | Build hook-based Hermes plugins |
 | [local-web-crawler](skills/devops/local-web-crawler/) | Local web crawling with crawl4ai — no API keys |
+| [hermes-voice-pipeline](skills/devops/hermes-voice-pipeline/) | Voice-first Hermes — Moonshine warm daemon STT, continuous VAD, steering-by-default |
 
 ### windows · 1
 | Skill | What it's for |

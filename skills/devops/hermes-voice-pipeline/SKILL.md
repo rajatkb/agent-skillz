@@ -26,7 +26,7 @@ mic (WSLg Pulse / native)
   → microphone re-arms (continuous loop)
 ```
 
-Bundled scripts (in `scripts/`): `moonshine_client.py`, `moonshine_server.py`, `moonshine_stt.py` (one-shot fallback).
+Bundled scripts (in `scripts/`): `moonshine_client.py`, `moonshine_server.py`, `moonshine_stt.py` (one-shot fallback), plus diagnostics `mic_probe.py` (live mic RMS probe), `voice_latency.py` (silence→transcript latency from the log), `verify_voice_chain.py` (devices → 3 s capture → whisper), `windows/default_capture_probe.cs` (default capture endpoint / volume / mute via csc.exe).
 
 ## 1. Install the scripts + select the provider
 
@@ -96,15 +96,14 @@ Patch snippets and the exact handler locations: `references/tui-patches-and-stee
 
 The command STT provider receives one complete utterance WAV per call — there is no audio stream to the client — so the wake gate lives in `moonshine_client.py` after the daemon returns the transcript:
 
-- `MOONSHINE_WAKE` env (default **`hey hermes`**; empty / `off` / `none` / `-` disables). The utterance transcript must match the phrase at its **start** (regex built from the phrase words with flexible separators + case-insensitive + tolerant leading/trailing punctuation).
-- Match → the phrase is stripped and only the remainder is written to `{output_path}` (so "hey hermes, do X" submits "do X"). No match → an **empty** output file → `transcribe_audio` returns `success: False` (logs `Transcribing …` with no `Transcribed … (N chars)` line), the loop treats it as no-speech and silently re-arms.
-- **Small STT models mangle proper-noun wake words.** Moonshine Streaming Small heard "hey hermes" as `"Hey, I'm Eskenny Hamey. Okay, I'm Eskenny Hamey. Try to listen to me."` and as `"Here means what time is it"`; 2 of 3 attempts MISSED on the exact-prefix gate (one worked verbatim: `"Hey Hermes what time is it?"`). Fix: fuzzy `wake_gate()` — exact phrase first, then greeting (`hey/hay/hi/ok/okay/yo`) + a *hermes-like* token within the next 4 words (`_hermes_like`: 3–9 letters, h-initial, contains `m`, ends `s/z/y/es/is`), or a hermes-like first word; strips repeated wake clauses in a loop (up to 3×). Verified: `"Hey, I'm Eskenny Hamey. Okay, I'm Eskenny Hamey. Try to listen to me."` → remainder `"Try to listen to me"`; `"Hey Hermes what time is it?"` → `"what time is it?"`.
-- **Gate log** — every gated utterance appends `MATCH raw='…'` / `MISS raw='…'` (the RAW transcript, before stripping) to `~/.cache/moonshine-wake-gate.log` (`MOONSHINE_WAKE_LOG=0` disables). This is the first place to look when "the wake word isn't picked up": it shows exactly what the model heard (garbage name, empty, variant) vs. genuinely no speech.
-- **Wake-phrase choice**: with a small local model prefer **common-word phrases** that transcribe identically every time — "hey computer", "hey robot", "hey python", "hey rocket", "hey jarvis" — over rare proper nouns like Hermes; calibrate empirically: say each candidate twice and read the gate log.
-- Because dropped utterances count as empty cycles, keep the mic armed: `_CONTINUOUS_NO_SPEECH_LIMIT` in `hermes_cli/voice.py` set to `10**9` (no auto-off; voice mode then ends only on `/voice off` / Ctrl+B).
-- Verified: full transcript → dropped (1-byte output); `MOONSHINE_WAKE="Mm-hmm"` on the same clip → stripped remainder (183 chars); `MOONSHINE_WAKE=off` → full 191-char text.
-
-**Multi-phrase list + fuzzy matching (current):** `MOONSHINE_WAKE` is comma-separated; default = `hey computer, hey robot, hey python, hey jarvis, hey rocket, hey atlas, hey nova, hey dora, hey hermes`. The small Moonshine model mangles rare proper nouns (observed: "Hermes" → "Hamey"/"Eskenny Hamey", and "Here means"), so matching is: exact phrase regex, else greeting + a token that is exact or fuzzy-like a wake name (difflib ratio ≥0.82, plus a hermes-like heuristic), stripping repeated leading wake clauses. Every utterance appends `MATCH/MISS raw='…'` to `~/.cache/moonshine-wake-gate.log` (`MOONSHINE_WAKE_LOG=0` disables) — use it to see how the transcriber spelled the wake word and pick phrases it gets consistently.
+- `MOONSHINE_WAKE` — comma-separated wake phrases; default `hey computer, hey robot, hey python, hey jarvis, hey rocket, hey atlas, hey nova, hey dora, hey hermes`; empty / `off` / `none` / `-` disables the gate.
+- Matching: exact phrase regex (flexible separators / punctuation / case) → else fuzzy: optional greeting (`hey/hay/hi/ok/okay/yo`) + a token exact-or-similar to any wake name (difflib ratio ≥0.82, plus a hermes-like heuristic: 3–9 letters, h-initial, contains `m`, ends `s/z/y/es/is`), or a wake-like first word. Repeated leading wake clauses are stripped in a loop (≤3); the remainder after the last matched clause is the command.
+- Match → phrase stripped, remainder written to `{output_path}` and submitted. No match → **empty** output file → `transcribe_audio` returns `success: False` (a `Transcribing …` line with no `Transcribed … (N chars)`), the loop treats it as no-speech and silently re-arms.
+- Gate log: every gated utterance appends `MATCH raw='…'` / `MISS raw='…'` (raw transcript, before stripping) to `~/.cache/moonshine-wake-gate.log` (`MOONSHINE_WAKE_LOG=0` disables). First place to look when "the wake word isn't picked up".
+- Why fuzzy: the small Moonshine model mangles rare proper nouns — "hey hermes" was heard as `"Hey, I'm Eskenny Hamey. Okay, I'm Eskenny Hamey. Try to listen to me."` and `"Here means what time is it"` (2 of 3 attempts MISSED on exact match); by contrast `"Hey Atlas can you hear me now"` transcribed exactly and matched. Prefer common-word wake phrases; calibrate by saying candidates and reading the gate log.
+- Keep the model as-is: Moonshine Streaming Small (123M) is the chosen size ("current size is perfect") — fix wake issues in matching, not by swapping to a larger model.
+- `_CONTINUOUS_NO_SPEECH_LIMIT = 10**9` in `hermes_cli/voice.py` keeps the mic armed indefinitely (dropped utterances count as empty cycles; without this, voice mode auto-offs after N cycles). Voice then ends only on `/voice off` / Ctrl+B.
+- Verified: full transcript → 1-byte output; `MOONSHINE_WAKE="Mm-hmm"` on the same clip → stripped remainder; `MOONSHINE_WAKE=off` → full text; 9-phrase unit check (`Hey Dora play music` → `play music`, `"Hey, I'm Eskenny Hamey. Okay, I'm Eskenny Hamey. Try to listen to me."` → `Try to listen to me`), non-wake (`hey can you hear me`, `hey, please open notepad`) → MISS.
 
 ## 7. Verify
 
@@ -147,4 +146,5 @@ Measured on a 15.1 s clip (RTX 5070 Ti, fp32): warm call 0.40–0.43 s end-to-en
 - `references/continuous-voice-loop-debug.md` — continuous-loop state machine, the empty-transcript trap, log timeline, triage commands.
 - `references/tui-patches-and-steering.md` — the four bundled-file patch snippets (`entry.js` ×2, `tui_gateway/server.py`, `hermes_cli/voice.py`) + `busy_input_mode` semantics.
 - `references/wake-gate-triage.md` — client-side wake gate code + unit check, verified runs, and the "I'm speaking but STT never starts" triage (log signatures, RMS thresholds, daemon/gate sanity order).
+- `references/voice-input-diagnostics.md` — mic-side triage: RMS/flatness reference levels, live probe usage, Windows default-capture check, WSL play+capture saturation pitfall.
 - Mic-side triage lives in `hermes-voice-mode`: `references/voice-input-diagnostics.md` (RMS/flatness reference levels, `scripts/mic_probe.py` live probe, Windows default-capture check via `scripts/default_capture_probe.cs`, WSL play+capture saturation pitfall).

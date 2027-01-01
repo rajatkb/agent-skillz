@@ -92,7 +92,16 @@ hermes config set display.busy_input_mode steer
 
 Patch snippets and the exact handler locations: `references/tui-patches-and-steering.md`.
 
-## 6. Verify
+## 6a. Wake-word gate (client-side)
+
+The command STT provider receives one complete utterance WAV per call — there is no audio stream to the client — so the wake gate lives in `moonshine_client.py` after the daemon returns the transcript:
+
+- `MOONSHINE_WAKE` env (default **`hey hermes`**; empty / `off` / `none` / `-` disables). The utterance transcript must match the phrase at its **start** (regex built from the phrase words with flexible separators + case-insensitive + tolerant leading/trailing punctuation).
+- Match → the phrase is stripped and only the remainder is written to `{output_path}` (so "hey hermes, do X" submits "do X"). No match → an **empty** output file → `transcribe_audio` returns `success: False` (logs `Transcribing …` with no `Transcribed … (N chars)` line), the loop treats it as no-speech and silently re-arms.
+- Because dropped utterances count as empty cycles, keep the mic armed: `_CONTINUOUS_NO_SPEECH_LIMIT` in `hermes_cli/voice.py` set to `10**9` (no auto-off; voice mode then ends only on `/voice off` / Ctrl+B).
+- Verified: full transcript → dropped (1-byte output); `MOONSHINE_WAKE="Mm-hmm"` on the same clip → stripped remainder (183 chars); `MOONSHINE_WAKE=off` → full 191-char text.
+
+## 7. Verify
 
 ```bash
 # provider + live transcription through Hermes itself

@@ -9,6 +9,7 @@ Hermes calls this per utterance:  moonshine_client.py <input_audio> <output_txt>
 - Writes text to <output_txt> and stdout.
 """
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -24,6 +25,24 @@ REQ_HDR = struct.Struct("<4sI")
 RESP_HDR = struct.Struct("<4sBI")
 MAGIC_REQ = b"MSRQ"
 MAGIC_RESP = b"MSRS"
+
+
+def wake_regex():
+    """Wake-word gate: the utterance must START with this phrase.
+
+    Env MOONSHINE_WAKE — phrase (default "hey hermes"); empty/"off"/"none"/"-"
+    disables the gate. Separators between words are flexible (spaces, commas,
+    punctuation) and leading/trailing punctuation is tolerated.
+    Returns a compiled regex or None when disabled.
+    """
+    phrase = os.environ.get("MOONSHINE_WAKE", "hey hermes").strip()
+    if phrase.lower() in ("", "off", "none", "-"):
+        return None
+    words = [w for w in re.split(r"\W+", phrase.lower()) if w]
+    if not words:
+        return None
+    body = r"[\s,.;:\-!?]+".join(re.escape(w) for w in words)
+    return re.compile(r"^[^\w]*" + body + r"\b[^\w]*", re.IGNORECASE)
 
 
 def connect():
@@ -113,6 +132,15 @@ def main() -> int:
         return 1
 
     text = text.strip()
+    gate = wake_regex()
+    if gate is not None:
+        m = gate.match(text)
+        if m:
+            # wake phrase present at the start → submit only the remainder
+            text = text[m.end():].strip()
+        else:
+            # no wake phrase → drop the utterance (empty output = "no speech")
+            text = ""
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(text + "\n")
     print(text)

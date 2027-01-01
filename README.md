@@ -81,7 +81,7 @@ Procedural knowledge, organized the same way Hermes organizes it — one directo
 | [context-hub-api-docs](skills/devops/context-hub-api-docs/) | Pull current API docs via Andrew Ng's Context Hub (`chub`) |
 | [hermes-plugin-development](skills/devops/hermes-plugin-development/) | Build hook-based Hermes plugins |
 | [local-web-crawler](skills/devops/local-web-crawler/) | Local web crawling with crawl4ai — no API keys |
-| [hermes-voice-pipeline](skills/devops/hermes-voice-pipeline/) | Voice-first Hermes — Moonshine warm daemon STT, continuous VAD, steering-by-default |
+| [hermes-voice-pipeline](skills/devops/hermes-voice-pipeline/) | Voice-first Hermes — Moonshine warm daemon STT, continuous VAD, wake-word gate, steering-by-default |
 
 ### windows · 1
 | Skill | What it's for |

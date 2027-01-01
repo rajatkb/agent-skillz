@@ -1,4 +1,6 @@
 > **Historical (Jan 2027):** this client-side wake gate was **removed** the day after it shipped — the wake step added friction (name mangling, dropped utterances); `moonshine_client.py` now submits every utterance without a wake phrase. Kept for the triage lessons below.
+>
+> The gate code no longer exists in `moonshine_client.py` — `MOONSHINE_WAKE`, `wake_regex()`, `wake_gate()` and the gate log are gone (git history: agent-skillz `cbc156e`/`1426802`, removed in `bf2fc9e`). In the triage commands below, `MOONSHINE_WAKE=off` is a harmless no-op; just run `python3.11 ~/.hermes/scripts/moonshine_client.py <wav> /tmp/out.txt` directly to replay a clip.
 
 # Wake-word gate — implementation notes & "STT never starts" triage
 

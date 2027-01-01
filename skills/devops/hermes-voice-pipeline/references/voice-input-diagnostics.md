@@ -27,13 +27,12 @@ reached the daemon (socket/conn problem).
 ## 2. STT sanity (proves the pipeline independent of the mic)
 
 ```bash
-MOONSHINE_WAKE=off python3.11 ~/.hermes/scripts/moonshine_client.py /tmp/asr_en.wav /tmp/t.txt
+python3.11 ~/.hermes/scripts/moonshine_client.py /tmp/asr_en.wav /tmp/t.txt
 # ping the daemon: MSPG → MSPR on /tmp/moonshine-stt-<uid>.sock
 ```
 
 If a known clip transcribes fine → the daemon/STT is healthy and the problem is **audio**.
-Remember `MOONSHINE_WAKE` defaults to `hey hermes`; always set `MOONSHINE_WAKE=off` when
-inspecting raw transcripts (otherwise non-wake text is silently dropped → 1-byte output).
+(The wake gate that used to require `MOONSHINE_WAKE=off` for raw transcripts is gone — see §7.)
 
 ## 3. Look at the recorded audio itself
 
@@ -99,19 +98,49 @@ returned to normal (~rms 67) right after `sd.wait()` + short sleep. So a simulta
 play+record loopback test in WSL gives garbage — use the user's voice or a Windows-side test
 (Voice Recorder) instead.
 
-## 7. Wake-gate check (this box, Jan 2027)
+## 7. Wake gate — REMOVED (Jan 2027)
 
-The wake gate lives in `moonshine_client.py` (`MOONSHINE_WAKE`, default `hey hermes`):
-utterance transcript must **start** with the phrase; match → phrase stripped, remainder
-written; no match → empty output (dropped silently, logged only as success=False).
-Quick unit check without audio:
+A client-side wake gate existed for one day (`MOONSHINE_WAKE` phrase list, exact + fuzzy
+matching, `MATCH/MISS` log at `~/.cache/moonshine-wake-gate.log`) and was **removed at the
+user's request** — `moonshine_client.py` now writes every transcript as-is. If you see
+`MOONSHINE_WAKE` in old notes/commands, ignore it. Post-mortem: `references/wake-gate-triage.md`.
+`_CONTINUOUS_NO_SPEECH_LIMIT` stays `10**9` so the mic never auto-offs.
 
-```python
-g = wake_regex()
-g.match("Hey Hermes, what time is it?").end()   # remainder 'what time is it?'
-```
+## 8. Intermittent "quiet capture" (seen Jan 2027 15:16, unresolved pattern)
 
-Tested edge cases: `hey, hermes. open blender` ✓; `HERMES do this` ✗; `hey herm what's up` ✗;
-`What time is it, hey hermes` ✗ (prefix only). With the gate active the continuous loop's
-`_CONTINUOUS_NO_SPEECH_LIMIT` is set to `10**9` so dropped utterances never auto-disable
-voice mode.
+After a TUI restart the loop recorded fine (`Voice recording started` → `Silence detected
+(3.5s)`) but every transcript came back empty (`success=False text_chars=0`, daemon
+`transcribed NNNB in 0.09–0.11 s`). Everything on paper was healthy:
+
+| check | result |
+|---|---|
+| `/tmp/hermes_voice_last.wav` | 16.9 s, rms 95, **flat** 0.5 s envelope (55–170 bursts), peak 2832 |
+| replay the wav through the client | 1-byte output (empty) |
+| faster-whisper `base` on the same wav | `". . . ."` → **two independent models hear nothing** |
+| Windows `default_capture_probe.cs` | Microphone Array (Realtek) default for all 3 roles, volume 73%, mute=False |
+| `pactl get-source-volume RDPSource` / mute | 100% / no |
+| `pactl list source-outputs` | exactly one stream — the gateway (`ALSA plug-in [python3.11]`, 16 kHz mono) |
+| RDPSource spec | s16le 1ch 44100 Hz (unchanged) |
+
+So the audio reaching WSL during those minutes was genuinely near-silence, even though the
+user was speaking — and the same setup had transcribed them minutes earlier
+(`MATCH raw='Hey Dora can you hear me?'` at 15:14:45). Observed to appear after TUI restarts
+twice (00:46, 15:16) and work fine after others (00:55 → all evening) — no root cause found.
+
+Triage order that isolates the side:
+
+1. logs → wav RMS/envelope → client replay → **whisper-base cross-check** (if *both* models
+   return nothing, stop blaming the STT model or the gate; the audio really has no speech).
+2. `default_capture_probe.cs` (Windows default endpoint name/volume/mute) + `pactl` source
+   volume / source-output list (stray client holding the mic?).
+3. **Probe-vs-gateway comparison**: start `scripts/mic_probe.py` (40 s, background), ask the
+   user to speak immediately, then compare its per-0.5 s RMS with what the gateway recorded
+   in the same window. Probe loud + gateway quiet ⇒ capture-stream issue; probe quiet too ⇒
+   input is attenuated on the Windows/hardware side. (Remember `probe` is a standalone
+   `sd.rec` at 16 kHz; both seen quiet at the same time so far.)
+4. Consider Windows mic gain (`IAudioEndpointVolume` scalar, 73% here) / distance, or bump
+   the WSL source gain (`pactl set-source-volume RDPSource 150%`) only as a last step —
+   it amplifies noise too.
+
+Don't edit scripts or config for this class of symptom until step 1 shows the audio itself is
+fine.

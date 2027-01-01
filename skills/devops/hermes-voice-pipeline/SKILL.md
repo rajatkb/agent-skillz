@@ -8,6 +8,7 @@ triggers:
   - making voice mode continuous / hands-free (no Ctrl+B per utterance)
   - session should start with voice mode listening
   - want typing/speaking during a running turn to steer instead of interrupt
+  - user asks for a wake word / "hey hermes" activation for voice mode (tried and removed — see §6a)
 category: devops
 ---
 
@@ -117,13 +118,15 @@ Measured on a 15.1 s clip (RTX 5070 Ti, fp32): warm call 0.40–0.43 s end-to-en
 
 ## Pitfalls (all hit in practice)
 
+- **Empty transcript when the clip starts with long silence** — Moonshine Streaming emits EOS right away if a clip opens with seconds of silence/noise (observed: 8.9 s recording with speech starting at 4 s → `''`; the 4 s crop around the speech → "Hello can you hear me"; whisper transcribed the full clip fine). Fix is in the daemon: `trim_silence()` crops to the first/last 20 ms frame with RMS > max(0.005, 3×median floor) ± 0.3 s padding before `processor(...)`. Verified: a 19.1 s clip with a 4 s silence prefix now transcribes fully. This — not the wake gate — is what makes "I spoke and nothing was submitted" intermittent: check `transcribed NNNB in 0.09 s` in the daemon log (fast EOS) + replay the clip. Daemon restart needed after editing (`kill` the server pid; the client respawns it).
+
 - `os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")` is a **no-op** if the shell exports an empty `CUDA_VISIBLE_DEVICES` → torch silently runs CPU. Set it when falsy before importing torch.
 - fp16 on CUDA breaks in transformers 5.2x (`expected mat1 and mat2 to have the same dtype … float != c10::Half`) → stay fp32 (~0.4 s/clip anyway).
 - `with conn:` in a socket handler closes the socket before `sendall` → empty reply. Close explicitly; `str(e) or repr(e)` for empty-message exceptions.
 - Unpack length fields with `struct.unpack("<I", recv_exact(...))` — tuple-unpacking bytes raises ValueError and closes mid-transfer → client `Broken pipe`.
 - "Recorded but didn't post": a `Transcribing …` line with **no** `Transcribed … (N chars)` after it means `transcribe_audio` returned empty/error (empty transcript → `_read_command_stt_output` raises; the error path logs nothing at INFO). A 15 s clip "transcribed" in ~0.1 s = model emitted EOS immediately → the audio was silence/noise. Check the timeline (did the loop auto-off before the user spoke?) and keep the wav.
 - Recorder `stop()` discards audio when peak RMS < threshold ("Recording too quiet … discarding") — a short quiet clip never reaches STT by design.
-- **Wake-gate drop and no-speech look identical in the log** — both are `continuous transcribe -> success=False text_chars=0 err='Command STT provider wrote no output file…'` plus a daemon line `transcribed NNNB in 0.08 s` (immediate EOS). After enabling the gate the user reported "I'm speaking but STT never starts"; the gate was innocent: the captured clips were noise (peak RMS ~489, avg ~112; room floor 50–90, real speech peaks in the thousands). Debug order: (1) loop log, (2) RMS of `/tmp/hermes_voice_last.wav`, (3) daemon on a known-good clip, (4) gate regex on sample strings, (5) Windows capture if near-silent. Replay the last clip with `MOONSHINE_WAKE=off` to see what was actually heard. Details: `references/wake-gate-triage.md`.
+- **"I'm speaking but nothing posts" — debug in this order** (hit while the wake gate was live; the method is general): (1) loop log — `continuous transcribe -> success=False text_chars=0 err='Command STT provider wrote no output file…'` plus daemon `transcribed NNNB in 0.08 s` ⇒ immediate EOS ⇒ the audio carries no speech; (2) RMS of `/tmp/hermes_voice_last.wav` (room floor 50–90, noise peaks ~400, speech peaks in the thousands); (3) daemon+STT on a known-good clip; (4) replay the last clip directly: `python3.11 ~/.hermes/scripts/moonshine_client.py /tmp/hermes_voice_last.wav /tmp/x.txt && cat /tmp/x.txt`; (5) faster-whisper `base` on the same wav as a second opinion — **if both models return nothing, the audio has no intelligible speech; stop blaming STT/gate and do not edit scripts/config** (see `references/voice-input-diagnostics.md` §8 for the intermittent quiet-capture episode); (6) Windows capture if near-silent. The `MOONSHINE_WAKE` gate / `wake_regex()` no longer exist in the client — don't look for them. Details: `references/wake-gate-triage.md`.
 - TUI config is hot (mtime cache) but **code patches are not**: restart the TUI (new `hermes --tui`/node/tui_gateway PIDs) after patching `entry.js` / `server.py` / `voice.py`. All three live in site-packages → lost on pip upgrade; keep backups and re-apply.
 - Set `HERMES_VOICE=1` via the alias so the gateway Python inherits the env (it spawns as a child of `hermes --tui`).
 
@@ -132,8 +135,8 @@ Measured on a 15.1 s clip (RTX 5070 Ti, fp32): warm call 0.40–0.43 s end-to-en
 - Audio/byte transport: **length-prefixed binary frames, not JSON**.
 - Lifecycle: lazy, client-spawned daemons that self-exit on idle (no systemd unit) and unlink their sockets.
 - Model ids/params come from env vars (`MOONSHINE_MODEL`), never hardcoded in scripts.
-- **Verify before declaring:** after editing bundle/gateway/voice code run static checks (`node --check entry.js`, `ast.parse(voice.py/server.py)`), unit-test the wake gate on match + non-match strings, and exercise the real path (`tools.transcription_tools.transcribe_audio`) before claiming it works — the user explicitly asks for this ("pls verify with tests before declaring").
-- **Do not propose swapping the STT model when the current size works** — the user pushed back on trying the 245M model ("don't change model! current size is perfect!"); fix wake/accuracy issues in matching (fuzzy gate, phrase list) instead.
+- **Verify before declaring:** after editing bundle/gateway/voice code run static checks (`node --check entry.js`, `ast.parse(voice.py/server.py)`), unit-test any matching/gating logic on pass + reject strings, and exercise the real path (`tools.transcription_tools.transcribe_audio`) before claiming it works — the user explicitly asks for this ("pls verify with tests before declaring").
+- **Do not propose swapping the STT model when the current size works** — the user pushed back on trying the 245M model ("don't change model! current size is perfect!"). Fix accuracy issues in config/matching instead. Also: a wake-word gate was tried and removed (§6a) — rollback is a legitimate outcome; if a feature adds friction, propose removal rather than iterating endlessly.
 - Long background mic probes: `terminal(background=true)` works but the background shell prints the zsh/fastfetch banner into the captured output — read only the last lines (`peak …`, `rms/0.5s: [...]`); `setsid`/`disown` wrappers are rejected by the terminal tool.
 
 ## References
@@ -142,5 +145,4 @@ Measured on a 15.1 s clip (RTX 5070 Ti, fp32): warm call 0.40–0.43 s end-to-en
 - `references/continuous-voice-loop-debug.md` — continuous-loop state machine, the empty-transcript trap, log timeline, triage commands.
 - `references/tui-patches-and-steering.md` — the four bundled-file patch snippets (`entry.js` ×2, `tui_gateway/server.py`, `hermes_cli/voice.py`) + `busy_input_mode` semantics.
 - `references/wake-gate-triage.md` — **historical** (gate removed, see §6a): wake gate code + unit check, verified runs, and the "I'm speaking but STT never starts" triage (log signatures, RMS thresholds, daemon/gate sanity order).
-- `references/voice-input-diagnostics.md` — mic-side triage: RMS/flatness reference levels, live probe usage, Windows default-capture check, WSL play+capture saturation pitfall.
-- Mic-side triage lives in `hermes-voice-mode`: `references/voice-input-diagnostics.md` (RMS/flatness reference levels, `scripts/mic_probe.py` live probe, Windows default-capture check via `scripts/default_capture_probe.cs`, WSL play+capture saturation pitfall).
+- `references/voice-input-diagnostics.md` — mic-side triage: RMS/flatness reference levels, live probe usage, Windows default-capture check, WSL play+capture saturation pitfall, wake-gate-removed note, and the intermittent "quiet capture after TUI restart" episode (§8: whisper-base cross-check, probe-vs-gateway comparison).

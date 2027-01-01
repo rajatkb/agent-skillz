@@ -69,6 +69,32 @@ def load_audio_bytes(data: bytes, target_sr: int = SR) -> np.ndarray:
     return np.concatenate(chunks).astype(np.float32)
 
 
+def trim_silence(audio: np.ndarray, sr: int = SR) -> np.ndarray:
+    """Trim leading/trailing near-silence before the model sees the clip.
+
+    Moonshine Streaming returns an EMPTY transcript when the clip opens with a
+    long stretch of silence/noise (verified: an 8.9 s clip whose speech starts
+    at 4 s -> '' ; the 4 s crop around the speech -> correct text).  Crop to
+    [first 20 ms frame above threshold - 0.3 s, last above + 0.3 s].
+    """
+    if audio.size == 0:
+        return audio
+    n = int(sr * 0.02)
+    if audio.size < n:
+        return audio
+    frames = audio[: (audio.size // n) * n].reshape(-1, n)
+    rms = np.sqrt((frames ** 2).mean(axis=1))
+    floor = float(np.median(rms))
+    thr = max(0.005, floor * 3.0)  # 0.005 float ≈ 164 on the int16 RMS scale
+    idx = np.where(rms > thr)[0]
+    if idx.size == 0:
+        return audio
+    pad = int(0.3 * sr)
+    start = max(0, int(idx[0]) * n - pad)
+    end = min(audio.size, (int(idx[-1]) + 1) * n + pad)
+    return audio[start:end]
+
+
 def already_running(path: str) -> bool:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(1)
@@ -135,7 +161,7 @@ def main() -> int:
     print(f"moonshine-stt: listening on {args.socket} (idle-timeout {args.idle_timeout:g}s)", flush=True)
 
     def transcribe(data: bytes) -> str:
-        audio = load_audio_bytes(data)
+        audio = trim_silence(load_audio_bytes(data))
         inputs = processor(audio, return_tensors="pt", sampling_rate=SR)
         inputs = {k: v.to(device) if hasattr(v, "to") else v for k, v in inputs.items()}
         seq_lens = inputs["attention_mask"].sum(dim=-1) if "attention_mask" in inputs else torch.tensor([len(audio)])

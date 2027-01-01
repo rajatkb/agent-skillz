@@ -1,3 +1,5 @@
+> **Historical (Jan 2027):** this client-side wake gate was **removed** the day after it shipped — the wake step added friction (name mangling, dropped utterances); `moonshine_client.py` now submits every utterance without a wake phrase. Kept for the triage lessons below.
+
 # Wake-word gate — implementation notes & "STT never starts" triage
 
 Verified Jan 2027 on the reference setup (WSL2 + Hermes TUI + moonshine daemon).

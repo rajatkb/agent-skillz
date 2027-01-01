@@ -27,105 +27,6 @@ MAGIC_REQ = b"MSRQ"
 MAGIC_RESP = b"MSRS"
 
 
-DEFAULT_WAKE = (
-    "hey computer, hey robot, hey python, hey jarvis, hey rocket, "
-    "hey atlas, hey nova, hey dora, hey hermes"
-)
-
-
-def wake_phrases():
-    """Wake phrases, from env MOONSHINE_WAKE (comma-separated).
-
-    Default = the curated list above. Empty / "off" / "none" / "-" disables
-    the gate.
-    """
-    raw = os.environ.get("MOONSHINE_WAKE", DEFAULT_WAKE).strip()
-    if raw.lower() in ("", "off", "none", "-"):
-        return []
-    return [p.strip() for p in raw.split(",") if p.strip()]
-
-
-def _phrase_regex(phrase):
-    """Exact match: phrase at the utterance start, flexible separators."""
-    words = [w for w in re.split(r"\W+", phrase.lower()) if w]
-    if not words:
-        return None
-    body = r"[\s,.;:\-!?]+".join(re.escape(w) for w in words)
-    return re.compile(r"^[^\w]*" + body + r"\b[^\w]*", re.IGNORECASE)
-
-
-_GREET = {"hey", "hay", "hi", "hii", "ok", "okay", "okey", "yo"}
-_PUNCT = " .,!?:;-—–…\"'()[]"
-
-
-def _hermes_like(tok):
-    t = tok.lower().strip("'")
-    return (3 <= len(t) <= 9 and t.startswith("h") and "m" in t
-            and t.endswith(("s", "z", "y", "es", "is")))
-
-
-def _name_like(tok, name):
-    """Fuzzy: does the transcriber's word sound like the wake name?"""
-    import difflib
-    t = tok.lower().strip("'")
-    if t == name:
-        return True
-    if name == "hermes" and _hermes_like(t):
-        return True
-    if len(name) >= 4 and len(t) >= 3 and t[0] == name[0]:
-        if difflib.SequenceMatcher(None, t, name).ratio() >= 0.82:
-            return True
-    return False
-
-
-def wake_gate(text):
-    """Return (matched, remainder).
-
-    1) exact match of any configured phrase at the start, else
-    2) fuzzy: optional greeting ("hey", "ok", "okay", ...) + a word that
-       sounds like any wake name within the next 4 words (or a wake-like
-       first word). Repeated leading wake clauses are stripped in a loop.
-    """
-    phrases = wake_phrases()
-    for p in phrases:
-        rx = _phrase_regex(p)
-        if rx is not None:
-            m = rx.match(text)
-            if m:
-                return True, text[m.end():].strip()
-
-    names = []
-    for p in phrases:
-        ws = [w for w in re.split(r"\W+", p.lower()) if w]
-        if ws:
-            names.append(ws[-1])
-    if not names:
-        return False, text
-
-    out = text
-    matched = False
-    for _ in range(3):
-        toks = [(mm.group(0), mm.start(), mm.end()) for mm in re.finditer(r"[A-Za-z']+", out)]
-        if not toks:
-            break
-        if toks[0][0].lower() in _GREET:
-            cands = range(1, min(len(toks), 5))
-        else:
-            cands = range(0, 1)
-        found = None
-        for j in cands:
-            if any(_name_like(toks[j][0], n) for n in names):
-                found = j
-                break
-        if found is None:
-            break
-        out = out[toks[found][2]:].lstrip(_PUNCT)
-        matched = True
-    if matched:
-        return True, out.strip(_PUNCT)
-    return False, text
-
-
 def connect():
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(600)
@@ -213,22 +114,6 @@ def main() -> int:
         return 1
 
     text = text.strip()
-    raw_text = text
-    gate_on = bool(wake_phrases())
-    if gate_on:
-        matched, remainder = wake_gate(text)
-        if matched:
-            text = remainder
-            outcome = "MATCH"
-        else:
-            outcome = "MISS"
-            text = ""
-        try:
-            if os.environ.get("MOONSHINE_WAKE_LOG", "1") != "0":
-                with open(os.path.expanduser("~/.cache/moonshine-wake-gate.log"), "a", encoding="utf-8") as lf:
-                    lf.write(f"{time.strftime('%m-%d %H:%M:%S')} {outcome} raw={raw_text!r}\n")
-        except Exception:
-            pass
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(text + "\n")
     print(text)

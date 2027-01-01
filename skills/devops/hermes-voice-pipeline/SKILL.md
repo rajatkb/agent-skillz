@@ -77,7 +77,7 @@ hermes config set voice.beep_enabled false        # 880/660 Hz cues can crackle 
 ## 4. Continuous listening (mic re-arms after every utterance)
 
 - Gateway patch: `tui_gateway/server.py` `voice.record` → `start_continuous(..., auto_restart=True)`. After each transcript the loop waits for TTS playback to end, 0.3 s gap, restarts the mic, emits `voice.status: listening`.
-- Each empty cycle is capped by `_max_wait = 15 s`; after `_CONTINUOUS_NO_SPEECH_LIMIT` consecutive empty cycles the loop halts and voice mode disables itself ("voice: no speech detected N times, continuous mode stopped"). Raise the limit (`hermes_cli/voice.py`, e.g. 3 → 6 ≈ 90 s grace) for a more forgiving session start; with the wake-word gate (§6a) set it to `10**9` so the mic never auto-offs.
+- Each empty cycle is capped by `_max_wait = 15 s`; after `_CONTINUOUS_NO_SPEECH_LIMIT` consecutive empty cycles the loop halts and voice mode disables itself ("voice: no speech detected N times, continuous mode stopped"). Raise the limit (`hermes_cli/voice.py`, e.g. 3 → 6 ≈ 90 s grace) for a more forgiving session start; it is currently `10**9` (raised while the wake gate was live) so the mic never auto-offs — kept after the gate was removed so continuous listening never times out.
 - Add INFO logging next to `_debug` in `_continuous_on_silence` (`success`, `text_chars`, `err`) — `_debug` only prints with `HERMES_VOICE_DEBUG=1`. Keep a copy of the last wav (`/tmp/hermes_voice_last.wav`) before `os.unlink` for after-the-fact inspection.
 
 ## 5. Steering as the default busy-input behaviour
@@ -92,18 +92,11 @@ hermes config set display.busy_input_mode steer
 
 Patch snippets and the exact handler locations: `references/tui-patches-and-steering.md`.
 
-## 6a. Wake-word gate (client-side)
+## 6a. Wake-word gate — tried and removed (Jan 2027)
 
-The command STT provider receives one complete utterance WAV per call — there is no audio stream to the client — so the wake gate lives in `moonshine_client.py` after the daemon returns the transcript:
+A client-side wake gate was built in `moonshine_client.py` (exact phrase → fuzzy wake-name match → `MATCH/MISS` log) and tested with a multi-phrase list (`hey computer, hey robot, hey python, hey jarvis, hey rocket, hey atlas, hey nova, hey dora, hey hermes`). It was **removed the next day at the user's request**: the wake step added friction and the small model still mangled names. Post-mortem + triage: `references/wake-gate-triage.md`.
 
-- `MOONSHINE_WAKE` — comma-separated wake phrases; default `hey computer, hey robot, hey python, hey jarvis, hey rocket, hey atlas, hey nova, hey dora, hey hermes`; empty / `off` / `none` / `-` disables the gate.
-- Matching: exact phrase regex (flexible separators / punctuation / case) → else fuzzy: optional greeting (`hey/hay/hi/ok/okay/yo`) + a token exact-or-similar to any wake name (difflib ratio ≥0.82, plus a hermes-like heuristic: 3–9 letters, h-initial, contains `m`, ends `s/z/y/es/is`), or a wake-like first word. Repeated leading wake clauses are stripped in a loop (≤3); the remainder after the last matched clause is the command.
-- Match → phrase stripped, remainder written to `{output_path}` and submitted. No match → **empty** output file → `transcribe_audio` returns `success: False` (a `Transcribing …` line with no `Transcribed … (N chars)`), the loop treats it as no-speech and silently re-arms.
-- Gate log: every gated utterance appends `MATCH raw='…'` / `MISS raw='…'` (raw transcript, before stripping) to `~/.cache/moonshine-wake-gate.log` (`MOONSHINE_WAKE_LOG=0` disables). First place to look when "the wake word isn't picked up".
-- Why fuzzy: the small Moonshine model mangles rare proper nouns — "hey hermes" was heard as `"Hey, I'm Eskenny Hamey. Okay, I'm Eskenny Hamey. Try to listen to me."` and `"Here means what time is it"` (2 of 3 attempts MISSED on exact match); by contrast `"Hey Atlas can you hear me now"` transcribed exactly and matched. Prefer common-word wake phrases; calibrate by saying candidates and reading the gate log.
-- Keep the model as-is: Moonshine Streaming Small (123M) is the chosen size ("current size is perfect") — fix wake issues in matching, not by swapping to a larger model.
-- `_CONTINUOUS_NO_SPEECH_LIMIT = 10**9` in `hermes_cli/voice.py` keeps the mic armed indefinitely (dropped utterances count as empty cycles; without this, voice mode auto-offs after N cycles). Voice then ends only on `/voice off` / Ctrl+B.
-- Verified: full transcript → 1-byte output; `MOONSHINE_WAKE="Mm-hmm"` on the same clip → stripped remainder; `MOONSHINE_WAKE=off` → full text; 9-phrase unit check (`Hey Dora play music` → `play music`, `"Hey, I'm Eskenny Hamey. Okay, I'm Eskenny Hamey. Try to listen to me."` → `Try to listen to me`), non-wake (`hey can you hear me`, `hey, please open notepad`) → MISS.
+Current behaviour: **no wake gate** — `moonshine_client.py` writes the daemon transcript as-is, every utterance submits, and the mic re-arms immediately. `_CONTINUOUS_NO_SPEECH_LIMIT = 10**9` in `hermes_cli/voice.py` keeps the mic armed indefinitely; `/voice off` (or Ctrl+B) stops it. To stop ambient speech from submitting, disable voice mode or mute the mic; a wake gate can be re-added from git history if ever needed.
 
 ## 7. Verify
 
@@ -139,12 +132,15 @@ Measured on a 15.1 s clip (RTX 5070 Ti, fp32): warm call 0.40–0.43 s end-to-en
 - Audio/byte transport: **length-prefixed binary frames, not JSON**.
 - Lifecycle: lazy, client-spawned daemons that self-exit on idle (no systemd unit) and unlink their sockets.
 - Model ids/params come from env vars (`MOONSHINE_MODEL`), never hardcoded in scripts.
+- **Verify before declaring:** after editing bundle/gateway/voice code run static checks (`node --check entry.js`, `ast.parse(voice.py/server.py)`), unit-test the wake gate on match + non-match strings, and exercise the real path (`tools.transcription_tools.transcribe_audio`) before claiming it works — the user explicitly asks for this ("pls verify with tests before declaring").
+- **Do not propose swapping the STT model when the current size works** — the user pushed back on trying the 245M model ("don't change model! current size is perfect!"); fix wake/accuracy issues in matching (fuzzy gate, phrase list) instead.
+- Long background mic probes: `terminal(background=true)` works but the background shell prints the zsh/fastfetch banner into the captured output — read only the last lines (`peak …`, `rms/0.5s: [...]`); `setsid`/`disown` wrappers are rejected by the terminal tool.
 
 ## References
 
 - `references/moonshine-stt-wiring.md` — why Moonshine Streaming, scripts behaviour, config, measured timings, verification, pitfalls.
 - `references/continuous-voice-loop-debug.md` — continuous-loop state machine, the empty-transcript trap, log timeline, triage commands.
 - `references/tui-patches-and-steering.md` — the four bundled-file patch snippets (`entry.js` ×2, `tui_gateway/server.py`, `hermes_cli/voice.py`) + `busy_input_mode` semantics.
-- `references/wake-gate-triage.md` — client-side wake gate code + unit check, verified runs, and the "I'm speaking but STT never starts" triage (log signatures, RMS thresholds, daemon/gate sanity order).
+- `references/wake-gate-triage.md` — **historical** (gate removed, see §6a): wake gate code + unit check, verified runs, and the "I'm speaking but STT never starts" triage (log signatures, RMS thresholds, daemon/gate sanity order).
 - `references/voice-input-diagnostics.md` — mic-side triage: RMS/flatness reference levels, live probe usage, Windows default-capture check, WSL play+capture saturation pitfall.
 - Mic-side triage lives in `hermes-voice-mode`: `references/voice-input-diagnostics.md` (RMS/flatness reference levels, `scripts/mic_probe.py` live probe, Windows default-capture check via `scripts/default_capture_probe.cs`, WSL play+capture saturation pitfall).

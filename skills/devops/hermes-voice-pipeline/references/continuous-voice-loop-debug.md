@@ -28,16 +28,16 @@ Code: `hermes_cli/voice.py` (`start_continuous`, `_continuous_on_silence`, `stop
 
 - Command-provider chain: `_transcribe_command_stt` logs `Transcribing <wav> via command STT provider
   '<name>'…` BEFORE running the wrapper; the completion line `Transcribed … (N chars)` is only logged on
-  success. On empty transcript our `moonshine_client.py` writes `"\n"` to `{output_path}` and prints a blank
+  success. On empty transcript our `custom_stt_client.py` writes `"\n"` to `{output_path}` and prints a blank
   line → `_read_command_stt_output()` sees blank file + blank stdout → `RuntimeError("Command STT provider
   wrote no output file … and produced no stdout")` → returns `{"success": False, "error": …}` with **no
   INFO log**. So a missing `Transcribed … (N chars)` line == empty or failed transcript.
-- Moonshine-daemon signature: `~/.cache/moonshine-stt.log` shows
-  `moonshine-stt: transcribed <bytes> in <seconds>`. A 15 s clip finishing in **0.09–0.12 s** = model emitted
+- Moonshine-daemon signature: `~/.cache/custom-stt.log` shows
+  `custom-stt: transcribed <bytes> in <seconds>`. A 15 s clip finishing in **0.09–0.12 s** = model emitted
   EOS immediately = the audio was silence/noise (a good 15 s clip takes ~0.36–0.48 s, generating a full
   sentence). That is the fastest way to tell "audio was empty" from "STT broke".
 - Wrong leads (all verified healthy): `stt.provider` config, daemon liveness (`ping` on the socket),
-  `moonshine_client.py /tmp/asr_en.wav` (should return text in ~0.5 s), socket protocol.
+  `custom_stt_client.py /tmp/asr_en.wav` (should return text in ~0.5 s), socket protocol.
 
 ## Real incident timeline (2027-01-01, logs)
 
@@ -95,7 +95,7 @@ TUI (Python module loaded at gateway start).
 
 ```bash
 grep -E "Voice recording|Silence detected|WAV written|Transcribing|Transcribed|No speech within" ~/.hermes/logs/agent.log | tail -20
-tail -20 ~/.cache/moonshine-stt.log          # "<bytes> in <secs>" → fast = empty audio
+tail -20 ~/.cache/custom-stt.log          # "<bytes> in <secs>" → fast = empty audio
 ps -eo pid,lstart,args | grep -E "hermes --tui|tui_dist/entry.js|tui_gateway.entry" | grep -v grep
 python3.11 -c "import tui_gateway.server as s; print(s._voice_cfg_dict())"
 ```

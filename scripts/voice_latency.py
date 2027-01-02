@@ -73,7 +73,7 @@ def main():
               f"min {min(procs):.2f}s  median {sorted(procs)[len(procs)//2]:.2f}s  max {max(procs):.2f}s")
         print(f"user-perceived (silence window + processing) ~= {vads[-1] + sorted(procs)[len(procs)//2]:.1f}s")
 
-    dlog = os.path.expanduser("~/.cache/moonshine-stt.log")
+    dlog = os.path.expanduser("~/.cache/custom-stt.log")
     if os.path.exists(dlog):
         tail = open(dlog, errors="ignore").read().splitlines()[-3:]
         print("\ndaemon log tail:")

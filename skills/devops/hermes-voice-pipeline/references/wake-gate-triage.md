@@ -1,6 +1,6 @@
-> **Historical (Jan 2027):** this client-side wake gate was **removed** the day after it shipped — the wake step added friction (name mangling, dropped utterances); `moonshine_client.py` now submits every utterance without a wake phrase. Kept for the triage lessons below.
+> **Historical (Jan 2027):** this client-side wake gate was **removed** the day after it shipped — the wake step added friction (name mangling, dropped utterances); `custom_stt_client.py` now submits every utterance without a wake phrase. Kept for the triage lessons below.
 >
-> The gate code no longer exists in `moonshine_client.py` — `MOONSHINE_WAKE`, `wake_regex()`, `wake_gate()` and the gate log are gone (git history: agent-skillz `cbc156e`/`1426802`, removed in `bf2fc9e`). In the triage commands below, `MOONSHINE_WAKE=off` is a harmless no-op; just run `python3.11 ~/.hermes/scripts/moonshine_client.py <wav> /tmp/out.txt` directly to replay a clip.
+> The gate code no longer exists in `custom_stt_client.py` — `MOONSHINE_WAKE`, `wake_regex()`, `wake_gate()` and the gate log are gone (git history: agent-skillz `cbc156e`/`1426802`, removed in `bf2fc9e`). In the triage commands below, `MOONSHINE_WAKE=off` is a harmless no-op; just run `python3.11 ~/.hermes/scripts/custom_stt_client.py <wav> /tmp/out.txt` directly to replay a clip.
 
 # Wake-word gate — implementation notes & "STT never starts" triage
 
@@ -11,7 +11,7 @@ Verified Jan 2027 on the reference setup (WSL2 + Hermes TUI + moonshine daemon).
 The Hermes command STT provider receives ONE complete utterance WAV per call
 (`{input_path}`) and a fresh subprocess per call — there is no audio stream, so a
 true audio KWS can't live in the client. The gate runs on the transcript instead,
-inside `moonshine_client.py`:
+inside `custom_stt_client.py`:
 
 ```python
 def wake_regex():
@@ -48,7 +48,7 @@ Unit check (no audio needed):
 
 ```python
 import importlib.util
-spec = importlib.util.spec_from_file_location("mc", "~/.hermes/scripts/moonshine_client.py")
+spec = importlib.util.spec_from_file_location("mc", "~/.hermes/scripts/custom_stt_client.py")
 g = mc.wake_regex()
 for t in ["Hey Hermes, what time is it?", "hey, hermes. open blender", "HERMES do this", "Hey Hermes"]:
     m = g.match(t); print(repr(t), "->", (t[m.end():].strip() if m else "<dropped>"))
@@ -71,7 +71,7 @@ noun → exact-prefix wake gating fails ~2/3 of the time. Don't swap the STT mod
 to "fix" it unless the user asks (the user explicitly said the current model size
 is perfect).
 
-### Fuzzy wake gate (`wake_gate()` in moonshine_client.py)
+### Fuzzy wake gate (`wake_gate()` in custom_stt_client.py)
 
 1. exact phrase match (`wake_regex`) → strip & return.
 2. else tokenize (`[A-Za-z']+`); if the first token is a greeting
@@ -128,11 +128,11 @@ just `tail ~/.cache/moonshine-wake-gate.log`. Real working line:
 Order matters (cheapest first; do NOT touch code before steps 1–2):
 
 1. **Loop log** — `grep -E "Voice recording|Silence detected|Transcribed|continuous transcribe|too quiet|WAV written" ~/.hermes/logs/agent.log | tail -12`
-   - `Transcribing … via command STT provider 'moonshine'…` with NO following
+   - `Transcribing … via command STT provider 'custom_stt'…` with NO following
      `Transcribed … (N chars)` = empty transcript.
    - `continuous transcribe -> success=False text_chars=0 err='Command STT provider wrote no output file…'`
      is the patched INFO line for the same thing.
-   - Daemon log `~/.cache/moonshine-stt.log`: `transcribed NNNB in 0.08 s` —
+   - Daemon log `~/.cache/custom-stt.log`: `transcribed NNNB in 0.08 s` —
      immediate EOS (fast = model generated almost no tokens). A 5–20 s speech
      clip normally takes 0.2–0.4 s.
 2. **Audio** — `/tmp/hermes_voice_last.wav` (diagnostic copy kept before unlink).
@@ -140,12 +140,12 @@ Order matters (cheapest first; do NOT touch code before steps 1–2):
    - room noise here ≈ 50–90 RMS, noise peaks ~400
    - real speech peaks in the thousands
    - A "speech" clip at peak ~489 / avg ~112 is noise. Replay it with
-     `MOONSHINE_WAKE=off python3.11 ~/.hermes/scripts/moonshine_client.py /tmp/hermes_voice_last.wav /tmp/x.txt`
+     `MOONSHINE_WAKE=off python3.11 ~/.hermes/scripts/custom_stt_client.py /tmp/hermes_voice_last.wav /tmp/x.txt`
      and read `/tmp/x.txt` — if empty, the STT heard nothing.
    - Check `/tmp/hermes_voice/` timestamps vs the log timeline for the exact clip.
 3. **Daemon/STT sanity** — known-good clip:
-   `MOONSHINE_WAKE=off python3.11 ~/.hermes/scripts/moonshine_client.py /tmp/asr_en.wav /tmp/s.txt`
-   → "Mm-hmm. Oh, yeah, yeah…" in ~0.4 s. Socket ping `b"MSPG"` → `b"MSPR"`.
+   `MOONSHINE_WAKE=off python3.11 ~/.hermes/scripts/custom_stt_client.py /tmp/asr_en.wav /tmp/s.txt`
+   → "Mm-hmm. Oh, yeah, yeah…" in ~0.4 s. Socket ping `b"CSPG"` → `b"CSPR"`.
 4. **Gate regex** — the unit check above on sample strings.
 5. **Verdict** — if 2 shows noise, it's Windows capture (input device, mute,
    headset, mic privacy). Don't change Hermes. Also remember the recorder drops

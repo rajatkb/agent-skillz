@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Hermes STT command-provider wrapper: Moonshine Streaming via transformers.
+"""Hermes STT command-provider wrapper (one-shot, no daemon): Moonshine Streaming via transformers.
 
-Usage: moonshine_stt.py <input_audio> <output_txt> [model_id]
+Usage: custom_stt.py <input_audio> <output_txt> [model_id]
 
 Env:
-  MOONSHINE_MODEL   HF model id (default: moonshine-ai/moonshine-streaming-small)
-  MOONSHINE_DEVICE  auto | cpu | cuda   (default: auto)
+  CUSTOM_STT_MODEL   HF model id (default: moonshine-ai/moonshine-streaming-small)
+  CUSTOM_STT_DEVICE  auto | cpu | cuda   (default: auto)
 """
 import os
 import sys
@@ -38,14 +38,14 @@ def load_audio(path: str, target_sr: int = 16000) -> np.ndarray:
 
 def main() -> int:
     if len(sys.argv) < 3:
-        print("usage: moonshine_stt.py <input_audio> <output_txt> [model_id]", file=sys.stderr)
+        print("usage: custom_stt.py <input_audio> <output_txt> [model_id]", file=sys.stderr)
         return 2
 
     input_path, output_path = sys.argv[1], sys.argv[2]
-    model_id = os.environ.get("MOONSHINE_MODEL") or (
+    model_id = os.environ.get("CUSTOM_STT_MODEL") or os.environ.get("MOONSHINE_MODEL") or (
         sys.argv[3] if len(sys.argv) > 3 else "moonshine-ai/moonshine-streaming-small"
     )
-    device_pref = os.environ.get("MOONSHINE_DEVICE", "auto").lower()
+    device_pref = (os.environ.get("CUSTOM_STT_DEVICE") or os.environ.get("MOONSHINE_DEVICE", "auto")).lower()
 
     audio = load_audio(input_path)
 

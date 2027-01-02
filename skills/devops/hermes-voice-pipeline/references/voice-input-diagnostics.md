@@ -13,13 +13,13 @@ grep -E "Voice recording|Silence detected|WAV written|Transcrib|continuous trans
 
 | What you see | Meaning |
 |---|---|
-| `Transcribing recording_*.wav via command STT provider 'moonshine'...` then **no** `Transcribed … (N chars)` | `transcribe_audio` returned `success: False` — empty output (dropped by wake gate, OR the model produced no text) |
+| `Transcribing recording_*.wav via command STT provider 'custom_stt'...` then **no** `Transcribed … (N chars)` | `transcribe_audio` returned `success: False` — empty output (dropped by wake gate, OR the model produced no text) |
 | `continuous transcribe -> success=False text_chars=0 err='Command STT provider wrote no output file…'` | same thing (the error text is generic for empty output) |
 | `continuous transcribe -> success=True text_chars=N` | STT worked; gating/submission is the issue |
 | `Recording too quiet (peak RMS=NNN < 200), discarding` | clip never reached STT (peak RMS below `voice.silence_threshold`) |
 | `Silence detected (3.5s), auto-stopping` | VAD saw ≥0.3 s above threshold — **not proof of speech** (noise spikes pass 200) |
 
-Daemon log `~/.cache/moonshine-stt.log`: `transcribed <N>B in <X>s` — **X < ~0.15 s means the
+Daemon log `~/.cache/custom-stt.log`: `transcribed <N>B in <X>s` — **X < ~0.15 s means the
 model emitted EOS immediately → audio was silence/noise, not speech** (a real utterance
 takes ~0.2–0.4 s). If a size is *missing* from the daemon log entirely, the client never
 reached the daemon (socket/conn problem).
@@ -27,8 +27,8 @@ reached the daemon (socket/conn problem).
 ## 2. STT sanity (proves the pipeline independent of the mic)
 
 ```bash
-python3.11 ~/.hermes/scripts/moonshine_client.py /tmp/asr_en.wav /tmp/t.txt
-# ping the daemon: MSPG → MSPR on /tmp/moonshine-stt-<uid>.sock
+python3.11 ~/.hermes/scripts/custom_stt_client.py /tmp/asr_en.wav /tmp/t.txt
+# ping the daemon: CSPG → CSPR on /tmp/custom-stt-<uid>.sock
 ```
 
 If a known clip transcribes fine → the daemon/STT is healthy and the problem is **audio**.
@@ -102,7 +102,7 @@ play+record loopback test in WSL gives garbage — use the user's voice or a Win
 
 A client-side wake gate existed for one day (`MOONSHINE_WAKE` phrase list, exact + fuzzy
 matching, `MATCH/MISS` log at `~/.cache/moonshine-wake-gate.log`) and was **removed at the
-user's request** — `moonshine_client.py` now writes every transcript as-is. If you see
+user's request** — `custom_stt_client.py` now writes every transcript as-is. If you see
 `MOONSHINE_WAKE` in old notes/commands, ignore it. Post-mortem: `references/wake-gate-triage.md`.
 `_CONTINUOUS_NO_SPEECH_LIMIT` stays `10**9` so the mic never auto-offs.
 

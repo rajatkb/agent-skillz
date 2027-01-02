@@ -1,12 +1,13 @@
 ---
 name: windows-computer-use
-description: "Windows desktop automation via Microsoft winappcli + UIA + CDP bridge (V2 extension + Playwright + TCP command server). NO SendKeys shortcuts. Plan first. Prefer TCP command server (persistent) over one-shot scripts. Extension V2: chrome.tabs.create, chrome.debugger.sendCommand. Cross-origin nav kills CDP session — navigate directly, never hop domains. Read text, click text for React widgets. Suppress JS dialogs. SPA: use wait_until='commit'."
+description: "Windows desktop automation via Microsoft winappcli + UIA + CDP bridge (V2 extension + Playwright + TCP command server) + Layer 4 cua-driver (Windows build under ~/.hermes/cua-driver, SOM capture + element-token clicks via stdio MCP, background UIA). NO SendKeys shortcuts. Plan first. Prefer TCP command server (persistent) over one-shot scripts. Extension V2: chrome.tabs.create, chrome.debugger.sendCommand. Cross-origin nav kills CDP session — navigate directly, never hop domains. Read text, click text for React widgets. Suppress JS dialogs. SPA: use wait_until='commit'."
 triggers:
   - user asks to automate something on the Windows desktop (click, type, screenshot, inspect UI)
   - user wants to control a Windows application programmatically
   - user needs to read UI elements or take screenshots of Windows apps
   - user asks to control a web page in their Windows browser (use CDP → Playwright connectOverCDP)
   - user needs to interact with complex browser-based UIs that UIA can't reach
+  - user asks about cua-driver / the Hermes computer_use toolset / background no-focus-steal Windows desktop control
 guard: |
   CRITICAL: This tool gives the agent direct control over the Windows desktop.
   ONLY activate when the user EXPLICITLY expresses interest in computer/desktop
@@ -57,11 +58,72 @@ guard: |
 
 # Windows Computer Use — winappcli v0.4.0 (Microsoft UIA) + CDP Bridge
 
-Three layers of Windows automation, in order of preference:
+Four layers of Windows automation, in order of preference:
 
 1. **CDP Bridge** (extension + Playwright + TCP command server) — full DOM control of Chrome. FIRST CHOICE for any browser-based task (form filling, search, clicking React widgets). Use `references/chrome.md` for Amazon Flights URL shortcut patterns and TCP command server reference.
 2. **winappcli / UIA** — headless, mouse-free, for NATIVE Windows apps (Calculator, Notepad, dialogs) and READING browser text (get-value RootWebArea). Do NOT use UIA to interact with browser form widgets (React/SPA) — UIA sees only opaque Groups without interactive patterns.
 3. **Screenshot + NPU vision** — for canvas/WebGL content UIA and CDP can't reach
+4. **cua-driver (Cua Driver 0.91.1, Windows build)** — one call returns a screenshot with numbered SOM overlays + the AX tree (`get_window_state`), then `click` by element token, running in the background (UIA Invoke — no cursor/focus steal). Use when UIA has no pattern, for hidden/minimized windows, or when you want SOM-indexed capture in one call. Not first choice for plain native controls (winapp recipes are proven) or browser DOM (CDP wins). Details in "Layer 4" below.
+
+Advisory asks ("what open-source computer-use harness should I use / can fully drive my machine autonomously") → `references/oss-computer-use-harnesses.md` (Jan 2027 landscape: Agent S, Cua Driver, Windows-MCP, UFO³, OpenHands, OpenClaw; dead repos to avoid; how to frame the advice for this user — driver MCP over second-host-stack).
+
+## Layer 4: cua-driver — SOM screenshot + AX tree + element-token clicks
+
+Installed 2027-01-01 under the **WSL home (ext4)** — `~/.hermes/cua-driver/cua-driver-rs-0.91.1-windows-x86_64/cua-driver.exe` (`/home/<user>/.hermes/cua-driver/...`), NOT on C:/Program Files (none left on C:). WSL interop runs the Windows PE from the Linux filesystem fine (verified: `--version`, `status`, `call list_windows`, MCP session) and its daemon still talks to Windows apps over the `\\.\pipe\cua-driver` named pipe. Release zip v0.91.1 from trycua/cua, SHA-256 checked. `cua-driver-uia.exe`, the SDK DLLs and license sit beside it — keep the directory intact.
+
+- **Daemon**: `cua-driver.exe serve` must be running (background session; Windows named pipe `\\.\pipe\cua-driver`; `status` → pid). One-shot `call` does NOT auto-start it ("daemon is not running"). Stop with `cua-driver.exe stop`. When the user's own Chrome will be driven, start it as `cua-driver.exe serve --grant existing-profile` (grant lives in daemon memory only; in-session `cua-driver grant existing-profile` refuses without a real TTY — WSL interop has none). The daemon is a Windows process launched over WSL interop: it lives while the WSL distro is up, but after a WSL shutdown (`wsl --shutdown` / reboot) `status` reports not running → start `serve` again in the background (fresh pid); everything installed (`~/.hermes/cua-driver/*/cua-driver.exe`) survives because it lives on ext4. `cua-driver.exe doctor` checks the desktop backend/permissions. The `hermes computer-use install` path builds the Linux/WSLg driver — that only drives WSLg apps, not Windows apps; don't install it for Windows automation.
+- **One-shot CLI** (`cua-driver.exe call <tool> '<json>'`):
+  - `call list_windows '{}'` → JSON `windows[]` with `app_name/pid/window_id/title/bounds` (note: packaged apps surface as `ApplicationFrameHost.exe` with the real window — e.g. Calculator pid 8480 window 1443746).
+  - `call launch_app '{"name":"notepad"}'` → `{pid, windows}` — launches hidden (SW_SHOWNOACTIVATE, no focus steal); packaged apps may reuse a running instance (opens a tab in the existing window).
+  - `call get_window_state '{"pid":P,"window_id":W}' --screenshot-out-file /tmp/x.png` → `structuredContent` with `snapshot_id`, `tree_markdown` (rows like `- [29] Button "One" [id=... actions=[invoke]]`), `element_count`, and the screenshot as an image content block / `screenshot_png_b64`.
+  - `call click '{"pid":P,"window_id":W,"x":100,"y":200}'` → coordinate click (uses the returned screenshot pixel space).
+  - `call kill_app '{"pid":P}'` → only for processes launched in the SAME session; otherwise refuses (`foreign_process_termination_denied`) → use `taskkill.exe /IM <exe> /F` or click the window's Close element.
+  - `call describe <tool>` prints the full input schema; `call list-tools` lists all tools.
+- **Element-token flow must stay in ONE MCP stdio session**: tokens are `<snapshot_id>:<N>` (e.g. `s00000001:29`) and are scoped to the MCP session. Each `cua-driver call` is its own session → the next call refuses the token with `stale_element_token`. Use the helper:
+
+  ```
+  python3.11 ~/.hermes/skills/windows-computer-use/scripts/cua_session.py \
+    '[["get_window_state",{"pid":P,"window_id":W}],
+      ["click",{"pid":P,"window_id":W,"element_token":"s00000001:29"}]]' --save /tmp/cua.png
+  ```
+
+  It spawns `cua-driver.exe mcp`, speaks JSON-RPC (line-delimited: `initialize` → `notifications/initialized` → `tools/call`), keeps the session alive across the batch, prints each result's `structuredContent` (or text), and writes every screenshot PNG to `/tmp/cua-shot-<n>.png` (`--save` copies the last one). `--full` prints untruncated JSON.
+- **Verified end-to-end (2027-01-01)**: Calculator `get_window_state` → snapshot `s00000001`, 36 buttons → `click` One/Plus/Two/Equals by `s00000001:<N>` → each reports `delivery: {mode: "background"}, route: "accessibility"` (UIA Invoke; the user's cursor/focus untouched) → fresh `get_window_state`: `Display is 3`.
+- **Interop**: works from WSL calling the Windows exe directly (no PowerShell needed); stdout JSON + images come back fine. Writes to `/tmp` on the Linux side work for `--screenshot-out-file`.
+- **Prefer cua-driver over winapp when**: you need the screenshot + element list in one shot (SOM/vision grounding), the window is hidden/minimized, or UIA slugs are regenerating too fast to be useful. Keep winapp for its proven headless recipe set; keep CDP for browser DOM.
+- **Hermes-native `computer_use` toolset** uses this same driver over stdio MCP. `hermes computer-use install` inside WSL installs the Linux build (drives WSLg/X11 windows only) — to target Windows apps either call the exe directly (this skill) or set `HERMES_CUA_DRIVER_CMD=<full exe path>` so Hermes' toolset invokes the Windows binary.
+- **Reference**: `references/hermes-native-computer-use-cua-driver.md` — install/verify recipe, download checksum, folder layout, gotchas.
+
+### Browser automation via cua-driver's 3-tool MCP API (learned 2027-01-01)
+
+`cua-driver.exe mcp` (stdio MCP) advertises a **different, high-level API** in `tools/list`: only 3 tools — `apps`, `computer`, `browser`. Verified 2027-01-01: `tools/call` over the same MCP session still accepts the granular window tools (`list_windows`, `get_window_state`, `click`, `kill_app`), but browser-specific CLI tools are NOT reachable there (`browser_prepare`/`browser_window_tabs` → `-32602 unknown tool`; use them only via one-shot `cua-driver call`). For browser work use the MCP `browser` tool (or `cua-driver call browser_*` one-shots).
+
+- **User preference (Jan 2027): browser work runs in the user's OWN signed-in Chrome profile** (their account, history, bookmarks) — not a throwaway isolated browser — unless they explicitly ask for a sandbox. Isolated is fine only for quick throwaway probes; for anything the user will look at, use the existing-profile flow below ("Driving the user's OWN signed-in Chrome"). After a demo the user may say "clean up the chrome tabs" — that means `taskkill.exe /IM chrome.exe /F` and confirm `list_windows` shows 0 chrome windows.
+
+- `browser {"profile":"isolated"}` → launches a fresh **driver-owned** Chromium (no login, no grant needed) and returns tabs; `profile:"existing"` (default) attaches to a running Chrome — needs `cua-driver serve --grant existing-profile` at daemon start (`browser_consent_required` otherwise; interactive `cua-driver grant existing-profile` refuses without a real TTY, and WSL-interop has none). When the user wants THEIR signed-in Chrome, restart the daemon with `--grant existing-profile` and attach by pid/window_id.
+- `browser {"profile":"isolated","steps":[...]}` — `steps` (≤20, run in order): `{"navigate": url}`, `{"click":{"selector": "css"}|{"x":..,"y":..}}`, `{"type":{...}}`, `{"scroll":…}`, `{"eval":"JS (awaited)"}`, `{"cdp":"Runtime.evaluate","params":{…}}`, `{"tab": id}`. `image:true` adds a PNG screenshot content block; `query` searches the page text.
+- The summary text lists tabs (`*t1 | URL | Title | Scroll`) and the page's CSS controls with @(x,y) — parse `eval: <json>` out of it.
+- **YouTube recipe (verified)**: navigate `https://www.youtube.com/results?search_query=...` → sleep ~7–8 s (SPA is slow; DOM empty before that) → `eval` collect `Array.from(document.querySelectorAll('a')).map(a=>a.href).filter(h=>h.includes('watch?v='))` → navigate to the result → sleep ~7 s → start playback with `{"cdp":"Runtime.evaluate","params":{"expression":"document.querySelector('video').play()","userGesture":true}}` (a plain `.ytp-large-play-button` click did NOT start it) → poll eval `{ad:!!document.querySelector('.ad-showing'), t, paused, dur, title}` until `!ad && t>1`.
+- Old CDP-bridge/extension route was blocked on this box: Chrome shows "mmlmfjhmonkocbjadbfplnigmagldckm is blocked" for the extension connect page — prefer cua-driver `browser` unless the bridge is known to work again.
+- **After the daemon is restarted with `--grant existing-profile`, `call browser_prepare … existing_profile` still hung** (no stdout/stderr within a 60 s timeout) in the 2027-01-01 test — don't block a task on it; use the isolated profile for unattended browser work.
+- **Playback verification**: after the `userGesture` play call, evaluate `{ad:!!document.querySelector('.ad-showing'), t, paused, dur, title}`; pre-roll ads show `ad:true` — poll every few seconds until `ad:false && t>1` before claiming the video is playing.
+- **Cleanup after browser demos**: the isolated browser is a normal `chrome.exe`; `taskkill.exe /IM chrome.exe /F` closes every Chrome window (the user asked for exactly this: "clean up all the chrome tabs"). Kill leftover isolated Chrome before starting a fresh run.
+- **Unattended etiquette (user feedback)**: never make the user click a browser consent/allow prompt — if a path needs one, say so and switch to the isolated-profile path; during long multi-step browser flows narrate the current phase in one line (user: "I don't know what the hell you are doing").
+- **Working script skeleton** (MCP JSON-RPC plumbing, `eval` result parsing, YouTube flow, ad polling, screenshot save): `references/cua-browser-mcp.md`.
+
+
+**Hermes ships its own `computer_use` toolset too** (backed by cua-driver; background / no focus steal; actions capture/click/type/key/scroll/set_value/...). It is a different layer from the winappcli/UIA stack in this skill. Check `hermes computer-use status` before assuming it is active: when the cua-driver binary is missing the toolset silently drops out every turn (`check_computer_use_requirements returned False` warnings in agent.log) — that is why `grep computer_use` in the logs shows only warnings. What it is, how to detect/install, and the WSL per-OS caveat (`HERMES_CUA_DRIVER_CMD` for a Windows build): `references/hermes-native-computer-use-cua-driver.md`.
+
+### Driving the user's OWN signed-in Chrome (existing profile) — verified 2027-01-01
+
+- **After the task: close every Chrome window you opened** — `taskkill.exe /IM chrome.exe /F`, then `list_windows` must show 0 chrome windows. The user says "clean up all the Chrome tabs" — don't leave the video playing or stray windows open, and never ask them to click a consent/allow prompt (automate the step or switch to the isolated path).
+- cua-driver's `browser` tool CDP-attaches only to its own isolated browser. For a default-profile Chrome it refuses with "Use apps to select this browser and control it with computer" (Chrome exposes 127.0.0.1:9222 after the `chrome://inspect/#remote-debugging` toggle, but rejects direct CDP: 404 on /json/version — same as the CDP-bridge block). Don't fight it; use the MCP 3-tool API's **computer** tool (UIA) instead:
+  - `apps {"select": <chrome pid>}` → `computer {}` → returns `Current view N` + numbered UIA rows (Document RootWebArea, Hyperlinks, Buttons, Edit "Address and search bar", tab chips…).
+  - `computer {"view": N, "actions": [{"click": {"row": R}}]}` — UIA Invoke on a YouTube result Hyperlink row navigates in the user's tab, background, no cursor steal.
+  - `set` action on the address-bar row works (`{"set":{"row":8,"value":"https://..."}}`), but `key:"enter"` and granular `press_key` are refused for Chrome (`background_unavailable` — Chrome_WidgetWin_1 drops posted keys). Commit navigation with foreground keys: PowerShell `WScript.Shell.AppActivate('Google Chrome')` + `SendKeys('^l')` / URL / `{ENTER}`, or `cua-driver call press_key '{...,"delivery_mode":"foreground"}'`. SendKeys mangles spaces in the URL — use a query string without spaces or expect a bad search.
+  - YouTube in the signed-in profile **autoplays** the opened video: tree shows `Button "Pause (k)"` = playing, `Button "Play"` = paused. Click that row to toggle.
+- After a `taskkill /F` Chrome shows a "Restore pages?" dialog window (separate HWND) that blocks the main window; dismiss: `winapp ui inspect -w <dialog HWND>` → `winapp ui invoke btn-close-<hash> -w <dialog HWND>` (winapp via powershell.exe).
+- Verified flow (user's own Chrome, pid 25868): dismissed Restore dialog → SendKeys to YouTube search URL → `computer` view → click result row `[86]` ('Black Panther' Main Theme) → watch page → `Button "Pause (k)"` → screenshot `/tmp/yt_user_playing.png` confirms playing.
 
 ## Architecture
 
@@ -474,6 +536,20 @@ Layer 3: NPU parsing (free, zero API cost)
   Saves: DeepSeek reasoning tokens (~$0.01 per complex parse)
 ```
 
+### Vision routing: NPU Gemma vs native model vision (decide before every screenshot)
+
+Two image paths exist on this box (verified 2027-01-01):
+
+- **`analyze_image`** → local Gemma 4 (e2b) on NPU/FLM. Free, ~4–8 s, returns text only, detail budget 70–1120. Use for: OCR of clear text, quick yes/no ("is there an error dialog?"), a one-line description, high-volume / batch frames, anything privacy-sensitive.
+- **`vision_analyze`** → attaches the image to the main model (deepseek-v4-flash: models.dev caps `supports_vision=True`, `agent.image_routing` resolves `"native"`). I see the pixels with full chat context; costs image tokens. Use for: layout/spatial judgement, deciding the next UI action, charts/tables, before/after verification of an action, fine or ambiguous detail.
+
+Rules of thumb:
+1. Need a word/fact out of the image only → NPU first.
+2. The image drives a decision or an action (what to click, did it work, compare two shots) → native vision directly.
+3. Escalation path: NPU answer weak/empty/contradicts context → re-run the same image through `vision_analyze` before guessing.
+4. Free text beats vision: if the UIA/AX tree (`get_window_state`, `computer` view, `get-value`) already has the content, skip images entirely.
+5. Keep native cost sane: crop to the region of interest and/or downscale before `vision_analyze`; a text-only question is cheaper via NPU.
+
 ### Cost Comparison (flight search example)
 
 | Approach | terminal calls | DeepSeek tokens | NPU calls | Cost |
@@ -635,6 +711,27 @@ winapp ui list-windows | Select-String edge
 Start-Process 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe' 'https://example.com'
 ```
 
+### Move a window to another monitor (verified Jan 2027)
+
+1. **Monitor geometry** — `cua-driver list_windows` reports **physical desktop pixels** (full multi-monitor span); PowerShell `[System.Windows.Forms.Screen]::AllScreens` is NOT DPI-aware and reports scaled logical pixels (e.g. primary 4K@150% → 2560×1440 logical vs 3840×2160 physical; desktop 6720×2160 = 3840-wide primary + 2880-wide second). Always use list_windows coordinates for `set_window_frame`:
+   ```bash
+   powershell.exe -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { Write-Host \$_.DeviceName \$_.Bounds.X \$_.Bounds.Y \$_.Bounds.Width \$_.Bounds.Height 'primary='\$_.Primary }"
+   ```
+2. **Find the window** — `"$CUA" call list_windows '{}'` → pick `pid` + `window_id` + bounds (e.g. WindowsTerminal pid 27860, window 1182866, maximized 0,0 3840×2160).
+3. **Restore first if maximized** — `set_window_frame` refuses maximized windows (`reason: window_maximized`, "the window is maximized; restore it first. Nothing was done."). Restore via UIA: one-shot `get_window_state` → grep `tree_markdown` for `Button "Restore"` (index N), then click it by element token in ONE MCP session:
+   ```bash
+   python3.11 ~/.hermes/skills/windows-computer-use/scripts/cua_session.py \
+     '[["get_window_state",{"pid":P,"window_id":W}],["click",{"pid":P,"window_id":W,"element_token":"s00000001:17"}]]'
+   ```
+   (`s00000001:17` = snapshot id + `[17]` Restore button index from that tree; verify indexes on the fresh get_window_state first.)
+4. **Move** — `"$CUA" call set_window_frame '{"pid":P,"window_id":W,"x":3840,"y":0,"width":2880,"height":1800}'` (x/y/w/h = target monitor's physical bounds). It often answers `effect: unverifiable` / "did not settle at the requested geometry" — it DID move (Windows leaves a 2px border, e.g. 3842,0 2876×1798). Verify with `list_windows`; don't retry.
+5. **Open the URL in Chrome afterwards (no focus steal)** — `powershell.exe -NoProfile -Command "Start-Process chrome -ArgumentList 'https://fastflowlm.com'"`; wait ~4 s and confirm the title via `list_windows` (script: `FastFlowLM · FastFlowLM - Google Chrome`, maximized on the primary display).
+
+**Pitfalls (hit Jan 2027):**
+- `cua-driver describe <tool>` (e.g. `"$CUA" describe set_window_frame`) prints the input schema — use it instead of guessing fields; piping the JSON via stdin into `call set_window_frame` crashed the client (stack overflow in this build), pass the JSON as the positional arg instead.
+- Daemon crash recovery: "daemon closed during call" / `status` → not running ⇒ restart with `terminal(background=true)` running `"$CUA" serve --grant existing-profile` (no `nohup` — the terminal tool rejects shell background wrappers), then `"$CUA" status` to confirm (pid changes).
+- The terminal you're running in can be the target window — moving it is safe (same process keeps the shell session).
+
 ### Chrome — full reference
 
 See `references/chrome.md` for URL shortcut patterns, UIA selectors, extension CDP setup guide, V2 protocol internals (chrome.tabs.create, chrome.debugger.attach/detach/sendCommand), and React widget interaction strategy.
@@ -656,6 +753,47 @@ winapp ui get-value doc-texteditor-xxxx -a notepad
 # 5. Screenshot
 winapp ui screenshot -a notepad --output C:\path\ss.png
 ```
+
+### Windows Settings app (WinUI) — read a specific page from WSL
+
+Verified end to end reading Settings → System → AI components (`ms-settings:ai-components`):
+
+1. **Open the page**: `cmd.exe /c start "" "ms-settings:ai-components"` from WSL works when
+   Settings is not already running. If Settings is already open the URI may land on Home instead;
+   then navigate by UIA (step 3).
+2. **Find the window HWND**: `winapp ui list-windows -a SystemSettings` can return 0 windows even
+   with Settings in the foreground. Use `winapp ui list-windows | grep '"Settings"'` and take that
+   HWND; pass `-w <HWND>` to every follow-up command.
+3. **Navigate by UIA**: `invoke itm-system-<hash>` (ListItem, works via SelectionItemPattern) → the
+   target tile may be `[offscreen]` in inspect → `scroll-into-view <tile-slug>` first → `invoke
+   <tile-slug>`. Back = `invoke NavigationViewBackButton -w <HWND>`.
+4. **Read the page**: `inspect -w <HWND> --depth 16 | grep -E 'Text "|Button "'` gives labels and
+   values. Item detail pages carry fields like Publisher / Version / Size / Total usage.
+5. **Re-inspect after every navigation**: WinUI regenerates slugs with new hash suffixes on each
+   page change. `winapp ui search <text>` prints `^ invoke via: <slug> "Name"` lines — parse those
+   rather than guessing slugs.
+6. If an `invoke` hits a stale slug the Settings window can close; re-check `list-windows` and
+   re-open before assuming UIA is broken.
+7. **Search-box navigation** (works when the URI lands on Home): `winapp ui set-value
+   CommandSearchTextBox "<query>" -w <HWND>`, then in the SAME powershell call
+   `AppActivate('Settings')` + `SendKeys('{ENTER}')`; the result tile (`btn-<x>-NNN`) is then
+   invokable. Toggle/radio state: inspect shows `[on]`/`[off]`, or `get-property <slug> -p
+   IsSelected` (RadioButton `IsSelected: True`).
+8. **Per-item detail pages**: `winapp ui search "<item name>"` → grab the `btn-entityitembutto-*`
+   slug → invoke → read the detail rows by grepping inspect for label text (`lbl-size`, `bytes`,
+   `MB`, `GB`, `Publisher`, `Version`).
+9. **Stale UIA tree** (`inspect` returns only the top window — "Found 1 elements" — even at depth
+   16 after many navigations): kill and reopen cold —
+   `/mnt/c/Windows/System32/taskkill.exe /IM SystemSettings.exe /F` then
+   `cmd.exe /c start "" "ms-settings:<page>"`. The cold launch exposes the full tree again and the
+   URI lands on the requested page. One launch may expose two HWNDs (ApplicationFrameWindow
+   `win-settings-*` and a CoreWindow `pn-*`); pick the one with children.
+10. **Control Panel dialogs** (e.g. `control.exe folders` → "File Explorer Options"): find the
+   dialog HWND via `winapp ui list-windows | grep -i Options`; invoke the `tab-view-*` TabItem
+   (SelectionItemPattern) then read TreeItems such as `tri-enablewindowpre-*` `[on]`/`[off]`.
+   Known page URIs used: `ms-settings:ai-components`, `ms-settings:search-permissions`,
+   `ms-settings:clicktodo`, `ms-settings:system`. Recipe + pitfalls:
+   `references/windows-settings-uia.md`.
 
 ### Wait-then-act (synchronization)
 ```powershell
@@ -1021,7 +1159,14 @@ grp-99d7    ← after page reload (same element, new slug)
 
 **Always re-run `inspect` or `search` after navigating to a new page.** Never hardcode slugs from a previous session's inspect output.
 
+WinUI apps (Settings) regenerate the hash on every navigation, not just reload:
+`itm-system-2bd7` → `itm-system-2cdf` after going back to the same page. `winapp ui search`
+output includes `^ invoke via: <slug> "Name"` lines — grab slugs from there instead of re-parsing
+`inspect` layouts.
+
 ## Pitfalls
+
+- **cua-driver (Layer 4) element tokens are per-MCP-session**: a `cua-driver call click '{"element_token":"s…:N"}'` after a separate `call get_window_state` is refused with `stale_element_token` — each one-shot `call` is its own session. Run the whole `get_window_state` → `click` batch inside ONE stdio MCP session: `python3.11 ~/.hermes/skills/windows-computer-use/scripts/cua_session.py '[["get_window_state",{...}],["click",{...}]]'`. Also: `kill_app` refuses processes not launched in that session (`foreign_process_termination_denied`) → `taskkill.exe /IM <exe> /F`; packaged apps show as `ApplicationFrameHost.exe` in `list_windows` (the window title is the real app); `cua-driver.exe serve` must already be running (`call` does not auto-start it).
 
 - **Do NOT use UIA invoke on browser form widgets**: Amazon Flights, Google Flights, and other React-based form widgets appear as opaque Group elements in the UIA tree — no InvokePattern, no ValuePattern, no way to interact. Using UIA invoke on these Groups either silently succeeds or fails. Instead use the CDP bridge for all browser DOM interaction.
 
@@ -1065,7 +1210,7 @@ grp-99d7    ← after page reload (same element, new slug)
 - **Add-Type assembly**: `System.Windows.Forms` must be loaded explicitly: `Add-Type -AssemblyName System.Windows.Forms`
 - **Windows Terminal UIA limitations**: Terminal content area is DirectX-rendered with no UIA text pattern. Cannot read output or type commands via UIA. Tab switching works (via SelectionItemPattern), but for running commands use `powershell.exe -Command` from WSL instead.
 - **winapp version drift**: This reference is for v0.4.0. Run `winapp --cli-schema` to get the authoritative current schema for any version.
-- **WSL → Windows localhost**: Even with mirrored networking, services bound to Windows `127.0.0.1` may not be reachable from WSL over `localhost`. Services must bind to `0.0.0.0` or the LAN IP. Verify with `curl -v http://localhost:<port>` to distinguish "connection refused" (port not open) from "connection timed out" (port unreachable).
+- **WSL → Windows localhost**: Even with mirrored networking, services bound to Windows `127.0.0.1` may not be reachable from WSL over `localhost`. Services must bind to `0.0.0.0` or the LAN IP. Verify with `curl -v http://localhost:<port>` to distinguish "connection refused" (port not open) from "connection timed out" (port unreachable). **Probe before assuming it's broken** — Dec 2026 this box (routed WSL networking, default route via the LAN gateway) reached a Windows `127.0.0.1:9876`-bound service (Blender addon socket) straight from WSL over `127.0.0.1` with no tweaks.
 - **NPU-estimated coordinates are NOT pixel-accurate**: `analyze_image` returns approximate visual positions that can be off by 100+ pixels. Verified case: Search button was at UIA position (957, 358) but NPU estimated (523, 534). Use UIA `get-property BoundingRectangle` on a known reference element to calibrate, or use `inspect` tree coordinates directly. Never rely on NPU vision coords for precise clicking.
 
 - **"Restore pages?" dialog blocks Chrome after bridge restart**: Killing Chrome
